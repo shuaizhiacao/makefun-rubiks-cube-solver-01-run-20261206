@@ -3,6 +3,12 @@
 // cube, forward and on the inverse, and keeps a candidate only when the replay
 // is solved and the move string is shorter, or the same length and lexicographically smaller.
 // The search stops on a node count, never on the clock.
+//
+// Pass 1's job is coverage, not length. A 24-move wall can miss a legal solution
+// inside the node cap and abort the whole set. The first attempt is therefore
+// allowed to run to 30 moves. If it finds nothing, the inverse is tried, then a
+// larger fixed node cap at 30, then the same cap at 32. Only a miss on every
+// one of those fixed attempts throws.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,9 +20,14 @@ const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 
 /** Nodes for the first verified solution of one orientation. */
 const PASS1_CAP = 900000;
+/** Larger fixed cap used only after the first attempt and its inverse both miss. */
+const PASS1_RETRY_CAP = 2000000;
 /** Extra nodes, per cube and per orientation, after every cube has a fallback. */
 const PASS2_CAP = 5000000;
-const PASS1_MAX = 24;
+/** First-solution length. God's number in HTM is 20; 30 leaves room for a long maneuver. */
+const PASS1_MAX = 30;
+/** Last coverage attempt, still a fixed length, still clock-free. */
+const PASS1_LAST_MAX = 32;
 const PASS2_MAX = 22;
 
 interface Answer {
@@ -60,6 +71,26 @@ function searchOne(cube: Cube, cap: number, maxLength: number, inverse: boolean,
   return consider(cube, moves, current);
 }
 
+/** Fixed, ordered coverage attempts. Each is deterministic and independent of the clock. */
+const PASS1_ATTEMPTS: readonly { cap: number; max: number; inverse: boolean }[] = [
+  { cap: PASS1_CAP, max: PASS1_MAX, inverse: false },
+  { cap: PASS1_CAP, max: PASS1_MAX, inverse: true },
+  { cap: PASS1_RETRY_CAP, max: PASS1_MAX, inverse: false },
+  { cap: PASS1_RETRY_CAP, max: PASS1_MAX, inverse: true },
+  { cap: PASS1_RETRY_CAP, max: PASS1_LAST_MAX, inverse: false },
+  { cap: PASS1_RETRY_CAP, max: PASS1_LAST_MAX, inverse: true },
+];
+
+function firstVerified(cube: Cube): Answer | null {
+  if (cube.isSolved()) return { text: "", length: 0 };
+  let answer: Answer | null = null;
+  for (const attempt of PASS1_ATTEMPTS) {
+    answer = searchOne(cube, attempt.cap, attempt.max, attempt.inverse, true, answer);
+    if (answer !== null) return answer;
+  }
+  return null;
+}
+
 const ids = readdirSync(INPUT).sort();
 const cubes = new Map<string, Cube>();
 for (const id of ids) {
@@ -73,11 +104,7 @@ prepare();
 
 const answers = new Map<string, Answer>();
 for (const id of ids) {
-  const cube = cubes.get(id)!;
-  let answer: Answer | null = null;
-  if (cube.isSolved()) answer = { text: "", length: 0 };
-  answer = searchOne(cube, PASS1_CAP, PASS1_MAX, false, true, answer);
-  if (answer === null) answer = searchOne(cube, PASS1_CAP, PASS1_MAX, true, true, answer);
+  const answer = firstVerified(cubes.get(id)!);
   if (answer === null) throw new Error("no verified solution for " + id);
   answers.set(id, answer);
 }
