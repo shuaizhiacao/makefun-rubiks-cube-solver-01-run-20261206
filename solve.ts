@@ -57,6 +57,9 @@ export interface SolveOptions {
   first: boolean;
 }
 
+/** Longest maneuver the search path can hold. Pass 1's last attempt uses this. */
+export const SEARCH_PATH = 40;
+
 export interface SolveResult {
   moves: number[] | null;
   nodes: number;
@@ -258,7 +261,7 @@ export function solveCube(cube: Cube, opts: SolveOptions): SolveResult {
   const t = prepare();
   const live: Live = {
     t,
-    path: new Int8Array(32),
+    path: new Int8Array(SEARCH_PATH),
     best: null,
     bestLen: opts.maxLength + 1,
     bestKey: "",
