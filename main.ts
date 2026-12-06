@@ -1,14 +1,104 @@
-// A valid entry that solves nothing: an empty move string for every cube, in the stated format and worth no points.
-// The cube's notation (the facelet string of cube.txt and the 18 moves) is generator/subject/cube.mjs's header in the
-// kit, and the checker replays your moves with that file. Local run on the practice set:
-//   mkdir -p out && MAKEFUN_INPUT_DIR=practice/input MAKEFUN_OUTPUT_DIR=out node starter/main.ts
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// Deterministic two-pass entry. Pass 1 finds a replay-verified solution for every
+// cube before any cube is shortened. Pass 2 spends an equal node budget on each
+// cube, forward and on the inverse, and keeps a candidate only when the replay
+// is solved and the move string is shorter, or the same length and lexicographically smaller.
+// The search stops on a node count, never on the clock.
 
-const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
-const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-for (const id of readdirSync(I).sort()) {
-  readFileSync(join(I, id, 'cube.txt'), 'utf8');
-  mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), '\n');
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Cube, parseMoves } from "./cube.ts";
+import { prepare, solveCube, invertMoves, movesToString, cancelJoin } from "./solve.ts";
+
+const INPUT = process.env.MAKEFUN_INPUT_DIR ?? "/input";
+const OUTPUT = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+
+/** Nodes for the first verified solution of one orientation. */
+const PASS1_CAP = 900000;
+/** Extra nodes, per cube and per orientation, after every cube has a fallback. */
+const PASS2_CAP = 5000000;
+const PASS1_MAX = 24;
+const PASS2_MAX = 22;
+
+interface Answer {
+  text: string;
+  length: number;
+}
+
+function better(candidate: string, current: Answer | null): boolean {
+  if (current === null) return true;
+  const n = candidate.split(" ").filter((t) => t !== "").length;
+  if (n < current.length) return true;
+  if (n === current.length && candidate < current.text) return true;
+  return false;
+}
+
+function replay(cube: Cube, text: string): boolean {
+  const moves = parseMoves(text);
+  if (moves === null) return false;
+  return new Cube(cube).apply(moves).isSolved();
+}
+
+function tidy(moves: readonly number[]): number[] {
+  return cancelJoin(moves);
+}
+
+function consider(cube: Cube, moves: readonly number[] | null, current: Answer | null): Answer | null {
+  if (moves === null) return current;
+  const cleaned = tidy(moves);
+  const text = movesToString(cleaned);
+  if (!better(text, current)) return current;
+  if (!replay(cube, text)) return current;
+  const length = text === "" ? 0 : text.split(" ").length;
+  return { text, length };
+}
+
+function searchOne(cube: Cube, cap: number, maxLength: number, inverse: boolean, first: boolean, current: Answer | null): Answer | null {
+  const target = inverse ? cube.inverse() : cube;
+  const found = solveCube(target, { nodeCap: cap, maxLength, first });
+  if (found.moves === null) return current;
+  const moves = inverse ? invertMoves(found.moves) : found.moves;
+  return consider(cube, moves, current);
+}
+
+const ids = readdirSync(INPUT).sort();
+const cubes = new Map<string, Cube>();
+for (const id of ids) {
+  const text = readFileSync(join(INPUT, id, "cube.txt"), "utf8").trim();
+  const cube = Cube.fromFacelets(text);
+  if (cube === null) throw new Error("unreadable cube " + id);
+  cubes.set(id, cube);
+}
+
+prepare();
+
+const answers = new Map<string, Answer>();
+for (const id of ids) {
+  const cube = cubes.get(id)!;
+  let answer: Answer | null = null;
+  if (cube.isSolved()) answer = { text: "", length: 0 };
+  answer = searchOne(cube, PASS1_CAP, PASS1_MAX, false, true, answer);
+  if (answer === null) answer = searchOne(cube, PASS1_CAP, PASS1_MAX, true, true, answer);
+  if (answer === null) throw new Error("no verified solution for " + id);
+  answers.set(id, answer);
+}
+
+for (const id of ids) {
+  const cube = cubes.get(id)!;
+  let answer = answers.get(id)!;
+  if (answer.length <= 1) continue;
+  const forwardBound = Math.min(PASS2_MAX, answer.length - 1);
+  answer = searchOne(cube, PASS2_CAP, forwardBound, false, false, answer) ?? answer;
+  if (answer.length > 1) {
+    const inverseBound = Math.min(PASS2_MAX, answer.length - 1);
+    answer = searchOne(cube, PASS2_CAP, inverseBound, true, false, answer) ?? answer;
+  }
+  answers.set(id, answer);
+}
+
+for (const id of ids) {
+  const answer = answers.get(id)!;
+  const body = answer.text === "" ? "\n" : answer.text + "\n";
+  if (Buffer.byteLength(body) > 1024) throw new Error("solution too long for " + id);
+  mkdirSync(join(OUTPUT, id), { recursive: true });
+  writeFileSync(join(OUTPUT, id, "solution.txt"), body);
 }

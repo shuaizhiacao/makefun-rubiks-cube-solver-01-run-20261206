@@ -1,0 +1,7 @@
+This entry is an original two-phase cube solver written for the make.fun
+rubiks-cube-solver-01 contest. The cubie face turns follow the contest's
+published move model (Kociemba facelet order, faces U R F D L B).
+
+No third-party solver source is included. The algorithm is Herbert
+Kociemba's published two-phase method, implemented here from that
+description.
